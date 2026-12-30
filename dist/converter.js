@@ -2,6 +2,17 @@ export const MAX_BYTES = 256 * 1024;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sensitive = k => /token|secret|password|passwd|credential|api.?key|authorization|cookie|private.?key/i.test(k);
 const credentialValue = v => typeof v === 'string' && (/^(?:Bearer\s|sk-|gh[pousr]_|github_pat_|AKIA[0-9A-Z]{16})/.test(v) || /-----BEGIN .*PRIVATE KEY-----/.test(v) || /[?&](?:token|api[_-]?key|secret|password|signature|sig)=/i.test(v) || /^[a-z][a-z0-9+.-]*:\/\/[^/\s]+:[^/\s]+@/i.test(v));
+const urlCredential = value => {
+ if(typeof value!=='string' || !/^https?:\/\//i.test(value)) return false;
+ try {const u=new URL(value);return !!(u.username||u.password)||[...u.searchParams.keys()].some(k=>/^(?:token|access[_-]?token|api[_-]?key|secret|password|signature|sig|auth)$/i.test(k));}
+ catch{return false;}
+};
+const secretFlag = /^--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|secret|password|passwd|credential|private[-_]?key|authorization)(?:$|=)/i;
+const isShell = command => /^(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|wsl(?:\.exe)?|bash(?:\.exe)?|sh(?:\.exe)?|zsh)$/i.test(command.split(/[\\/]/).pop());
+const simpleCmd = (command, args) => /^(?:cmd|cmd\.exe)$/i.test(command)
+ && args?.[0]?.toLowerCase()==='/c' && args.length>=2
+ && /^(npx|npx\.cmd|node|node\.exe|uvx|uvx\.exe|python|python\.exe|python3)$/i.test(args[1])
+ && !args.slice(2).some(v=>/[&|<>\r\n^%!"()]/.test(v));
 const reference = v => typeof v === 'string' && /^\$\{[^}]+\}$/.test(v);
 export const examples = {
  mcp: JSON.stringify({mcpServers:{filesystem:{command:'cmd',args:['/c','npx','-y','@modelcontextprotocol/server-filesystem','C:\\Users\\Alex\\Documents']},'local-tools':{command:'python',args:['C:\\Users\\Alex\\projects\\tools\\server.py'],env:{API_KEY:'example-secret-replace-me'}}}},null,2),
@@ -11,6 +22,7 @@ export function convert(text, options = {}) {
  const opt = {mode:'mcp',source:'windows',target:'macos',format:'preserve',username:'alex',redact:true,...options};
  if (!['mcp','json'].includes(opt.mode) || !['windows','macos','linux'].includes(opt.source) || !['windows','macos','linux'].includes(opt.target) || !['preserve','mcpServers','servers'].includes(opt.format)) throw Error('Unsupported conversion options.');
  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(opt.username) || ['.','..'].includes(opt.username)) throw Error('Enter a valid target account name (letters, numbers, dots, underscores or hyphens).');
+ if (typeof text !== 'string') throw Error('Configuration must be JSON text.');
  if (new TextEncoder().encode(text).length > MAX_BYTES) throw Error('Configuration exceeds the 256 KB limit.');
  let data; try {data=JSON.parse(text);} catch {throw Error('Invalid JSON. Check commas, quotes and escaped Windows backslashes. JSON comments are not supported.');}
  if (!object(data)) throw Error('Use a JSON object at the top level.');
@@ -23,6 +35,11 @@ export function convert(text, options = {}) {
  function scan(depth=0) {
   if (depth>40) throw Error('Configuration is too deeply nested.');
   const token=tokens[index++];
+  if (/^-?\d/.test(token)) {
+   const n=Number(token);
+   if (Number.isInteger(n) && !Number.isSafeInteger(n)) throw Error('JSON integer exceeds the safe precision limit.');
+   if(n===0 && /[1-9]/.test(token.split(/[eE]/)[0])) throw Error('JSON number is below the supported precision limit.');
+  }
   if(token==='{') {
    const seen=new Set();
    while(tokens[index]!=='}') {
@@ -38,7 +55,7 @@ export function convert(text, options = {}) {
   }
  }
  scan();
- const issues=[], changes=[];
+ const issues=[], changes=[], shellArgs=new WeakSet();
  const issue=(level,path,message)=>issues.push({level,path,message});
  const change=(path,message)=>changes.push({path,message});
  const home=opt.target==='windows'?`C:\\Users\\${opt.username}`:opt.target==='macos'?`/Users/${opt.username}`:`/home/${opt.username}`;
@@ -46,9 +63,11 @@ export function convert(text, options = {}) {
   if (opt.source===opt.target) return v;
   let result=v;
   const windowsPath=opt.source==='windows'?v.replace(/\//g,'\\'):v;
-  if (opt.source==='windows' && /[a-z]:\\.*;[a-z]:\\/i.test(v)) {issue('review',path,'Windows path list needs individual directory mappings and a target-specific delimiter. Kept unchanged.');return v;}
+  if (opt.source!=='windows' && /^\/(?:[^:]*):\//.test(v)) {issue('review',path,'Unix path list needs individual directory mappings and a target-specific delimiter. Kept unchanged.');return v;}
+  if (opt.source==='windows' && /^[a-z]:(?![\\/])/i.test(v)) {issue('review',path,'Drive-relative path depends on the Windows working directory. Kept unchanged.');return v;}
+  if (opt.source==='windows' && /(?:[a-z]:\\|%[a-z_]+%).*;(?:[a-z]:\\|%[a-z_]+%)/i.test(windowsPath)) {issue('review',path,'Windows path list needs individual directory mappings and a target-specific delimiter. Kept unchanged.');return v;}
   if (opt.source==='windows' && /^(?:[a-z]:\\|\\\\|%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%)/i.test(windowsPath)) {
-   if (/^\\\\/.test(v)) {issue('review',path,'Network share path needs an explicit mount on the target device. Kept unchanged.');return v;}
+   if (/^\\\\/.test(windowsPath)) {issue('review',path,'Network share path needs an explicit mount on the target device. Kept unchanged.');return v;}
    let suffix;
    const match=windowsPath.match(/^[a-z]:\\Users\\[^\\]+(.*)$/i);
    if (match) suffix=match[1];
@@ -78,14 +97,23 @@ export function convert(text, options = {}) {
   if (result!==v) {change(path,'Mapped user path to the target account.');if (/\/\.\.(?:\/|$)|\\\.\.(?:\\|$)/.test(result)) issue('review',path,'Path contains parent traversal. Review its final access scope.');}
   return result;
  }
- function walk(v,path='',key='') {
-  if (((sensitive(key) && typeof v!=='boolean')||credentialValue(v)) && v!==null && v!=='' && !reference(v)) {
+ function walk(v,path='',key='',preservePaths=false,forceSecret=false) {
+  if (((sensitive(key) && typeof v!=='boolean')||credentialValue(v)||urlCredential(v)||forceSecret) && v!==null && v!=='' && !reference(v)) {
    if(opt.redact) {change(path,'Redacted a likely credential.');issue('review',path,'Replace the redacted credential locally before using this configuration.');return 'REPLACE_LOCALLY';}
    issue('review',path,'A likely credential is included in the output. Keep the exported file private.');return v;
   }
-  if(typeof v==='string') {if (/^https?:\/\//i.test(v)) {if(/^http:\/\//i.test(v) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(v)) issue('review',path,'Unencrypted remote endpoint. Verify its trust and transport.');return v;} return pathValue(v,path);}
-  if (Array.isArray(v)) return v.map((x,i)=>walk(x,`${path}[${i}]`,key));
-  if(object(v)) return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x,path?`${path}.${k}`:k,opt.mode==='mcp' && path===rootKey?'':k)]));
+  if(typeof v==='string') {if (/^https?:\/\//i.test(v)) {if(/^http:\/\//i.test(v) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(v)) issue('review',path,'Unencrypted remote endpoint. Verify its trust and transport.');return v;} return preservePaths?v:pathValue(v,path);}
+  if (Array.isArray(v)) return v.map((x,i)=>{
+   const argPath=path+'['+i+']';
+   const preserve=preservePaths||shellArgs.has(v);
+   if(key==='args' && typeof x==='string' && secretFlag.test(x) && x.includes('=')) {
+    const eq=x.indexOf('='), value=x.slice(eq+1);
+    return x.slice(0,eq+1)+walk(value,argPath,key,preserve,true);
+   }
+   const afterFlag=key==='args' && typeof v[i-1]==='string' && secretFlag.test(v[i-1]) && !v[i-1].includes('=');
+   return walk(x,argPath,key,preserve,afterFlag);
+  });
+  if(object(v)) return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,walk(x,path?`${path}.${k}`:k,opt.mode==='mcp' && path===rootKey?'':k,k==='command'&&shellArgs.has(v.args))]));
   return v;
  }
  let rootKey;
@@ -105,6 +133,7 @@ export function convert(text, options = {}) {
    if((s.type==='stdio' && s.url!==undefined) || (['http','sse'].includes(s.type) && s.command!==undefined)) throw Error(`Server ${name} transport type conflicts with its command or URL.`);
    if(s.command!==undefined && (typeof s.command!=='string'||!s.command.trim())) throw Error(`Server ${name} has an invalid command.`);
    if(s.args!==undefined && (!Array.isArray(s.args)||s.args.some(a=>typeof a!=='string'))) throw Error(`Server ${name} args must be an array of strings.`);
+   if (opt.source!==opt.target && s.command && s.args && isShell(s.command) && !(opt.source==='windows' && opt.target!=='windows' && simpleCmd(s.command,s.args))) shellArgs.add(s.args);
    if(s.env!==undefined && (!object(s.env)||Object.values(s.env).some(v=>v!==null && !['string','number'].includes(typeof v)))) throw Error(`Server ${name} env must contain strings, numbers or null.`);
    if(s.url!==undefined) {let u;try {u=new URL(s.url);}catch{throw Error(`Server ${name} has an invalid URL.`);}if(!['https:','http:'].includes(u.protocol))throw Error(`Server ${name} URL must use HTTP or HTTPS.`);}
   }
@@ -119,8 +148,8 @@ export function convert(text, options = {}) {
     const base=raw.command.split(/[\\/]/).pop().toLowerCase();
     if(opt.source==='windows' && opt.target!=='windows' && /^(cmd|cmd\.exe)$/.test(base)) {
      const a=raw.args||[];
-     if(a[0]?.toLowerCase()==='/c' && a.length>=2 && /^(npx|npx\.cmd|node|node\.exe|uvx|uvx\.exe|python|python\.exe|python3)$/.test(a[1]) && !a.slice(2).some(v=>/[&|<>\r\n^%!"()]/.test(v))) {
-      s.command=a[1].replace(/\.(cmd|exe)$/,'').replace(/^python$/,'python3');s.args=s.args.slice(2);change(`${p}.command`,'Removed the Windows cmd wrapper; kept arguments separate.');
+     if(simpleCmd(raw.command,a)) {
+      s.command=a[1].toLowerCase().replace(/\.(cmd|exe)$/,'').replace(/^python$/,'python3');s.args=s.args.slice(2);change(`${p}.command`,'Removed the Windows cmd wrapper; kept arguments separate.');
      } else issue('review',`${p}.command`,'Complex Windows shell command cannot be converted safely. Kept unchanged.');
     } else if(opt.source==='windows' && opt.target!=='windows' && /^(npx\.cmd|node\.exe|uvx\.exe|python(?:3)?\.exe|python)$/.test(base) && !/[\\/]/.test(raw.command)) {
      s.command=base.replace(/\.(cmd|exe)$/,'').replace(/^python$/,'python3');change(`${p}.command`,'Mapped a known cross-platform runtime command.');

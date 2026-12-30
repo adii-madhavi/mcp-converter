@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\Users\\Example\\Documents"
+      ]
+    },
+    "notes": {
+      "command": "python",
+      "args": [
+        "C:\\Users\\Example\\notes\\server.py"
+      ]
+    }
+  }
+}

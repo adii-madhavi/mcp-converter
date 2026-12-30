@@ -6,6 +6,8 @@ Move supported MCP configuration and recognizable paths in other JSON app settin
 
 ## Delivered version
 
+Version 1.1 adds a guarded local CLI, dependency-free loopback host, downloadable migration reports, stricter number and command argument safeguards and cross-platform CI. The browser interface remains buildless. See docs/VERIFICATION-1.1.md for observed tests.
+
 A static, browser-local application with an editable source pane, destination settings, read-only output, local JSON import, samples, migration report, redaction, copy/export, security information and installation guide. Implemented adapters accept the common `mcpServers` map and VS Code `servers` map. A generic JSON mode migrates recognizable home paths without interpreting an arbitrary app's settings.
 
 Supported safe rules:

@@ -36,3 +36,34 @@ test('redaction applies to headers, URI credentials and private keys',()=>{const
 test('all platform pairs produce parseable output without mutating input',()=>{for(const source of ['windows','macos','linux'])for(const target of ['windows','macos','linux']){const input=config({command:'node',args:['server.js'],custom:{flag:true}});const r=convert(input,{source,target});assert.deepEqual(output(r).custom,{flag:true});assert.deepEqual(JSON.parse(input).mcpServers.test.args,['server.js']);}});
 test('VS Code password prompt flags remain boolean',()=>{const r=convert(JSON.stringify({servers:{test:{command:'node',env:{TOKEN:'${input:token}'}}},inputs:[{id:'token',type:'promptString',password:true}]}),{format:'preserve'});assert.equal(JSON.parse(r.output).inputs[0].password,true);});
 test('Windows restricted filenames require review',()=>{const r=convert(config({command:'node',args:['/home/a/CON.txt','/home/a/file:name']}),{source:'linux',target:'windows'});assert.ok(r.issues.some(i=>i.message.includes('restricted on Windows')));});
+
+test('reject integers and underflow instead of silently changing generic configuration data',()=>{
+ for(const text of ['{"id":9007199254740993}','{"n":1e-400}']) assert.throws(()=>convert(text,{mode:'json'}),/precision/);
+ assert.throws(()=>convert({}),/JSON text/);
+});
+test('secret flag input redaction preserves flag syntax and references',()=>{
+ const r=convert(config({command:'node',args:['server.js','--api-key','synthetic-secret-value','--token=synthetic-token','--password=${input:password}']}));
+ assert.deepEqual(output(r).args,['server.js','--api-key','REPLACE_LOCALLY','--token=REPLACE_LOCALLY','--password=${input:password}']);
+ assert.ok(r.review);
+ assert.doesNotMatch(JSON.stringify(r),/synthetic-secret-value|synthetic-token/);
+});
+test('encoded URL query secret and URL username are redacted',()=>{
+ for(const url of ['https://example.com?%61pi_key=synthetic','https://user@example.com/mcp']) assert.equal(output(convert(config({url}))).url,'REPLACE_LOCALLY');
+});
+test('complex shell args and absolute launcher are retained, except recognized credentials',()=>{
+ const r=convert(config({command:'C:\\Users\\A\\cmd.exe',args:['/c','npx','C:\\Users\\A\\folder','&&','echo','--token=synthetic-value']}));
+ assert.deepEqual(output(r),{command:'C:\\Users\\A\\cmd.exe',args:['/c','npx','C:\\Users\\A\\folder','&&','echo','--token=REPLACE_LOCALLY']});
+ assert.ok(r.review);
+ const bash=convert(config({command:'bash',args:['/home/alex/file','-c','echo hi']}),{source:'linux',target:'windows'});
+ assert.deepEqual(output(bash).args,['/home/alex/file','-c','echo hi']);assert.ok(bash.review);
+});
+test('path lists and drive-relative paths are not silently migrated',()=>{
+ for(const [source,target,path] of [['linux','windows','/home/alex/bin:/usr/bin'],['windows','macos','C:/Users/A/bin;D:/bin'],['windows','macos','D:relative'],['windows','linux','//host/share']]){
+  const r=convert(config({command:'node',env:{PATH:path}}),{source,target});
+  assert.equal(output(r).env.PATH,path);assert.ok(r.review);
+ }
+});
+test('uppercase simple cmd runtime converts consistently',()=>{
+ const r=convert(config({command:'CMD.EXE',args:['/C','NPX.CMD','pkg','C:\\Users\\A\\folder']}));
+ assert.equal(output(r).command,'npx');assert.equal(output(r).args[1],'/Users/alex/folder');
+});

@@ -1,14 +1,26 @@
 {
   "name": "portbridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
-    "start": "python3 -m http.server 4173 --directory dist",
-    "check": "node --check dist/converter.js && node --check dist/app.js && node --test tests/*.test.mjs"
+    "test": "node --test tests/converter.test.mjs tests/cli.test.mjs",
+    "start": "node bin/serve.js",
+    "check": "node --check dist/converter.js && node --check dist/app.js && node --check bin/portbridge.js && node --check bin/serve.js && npm test",
+    "test:browser": "node tests/browser-smoke.mjs"
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "description": "Browser-local and command-line MCP configuration migration with safe review gates.",
+  "bin": {
+    "portbridge": "bin/portbridge.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "examples",
+    "docs",
+    "README.md"
+  ]
 }
